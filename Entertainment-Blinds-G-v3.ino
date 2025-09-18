@@ -50,6 +50,7 @@ const long timeoutTime = 2000;
 bool wifiEnabled = true;
 unsigned long lastWifiAttempt = 0;
 const unsigned long wifiRetryInterval = 10000; // try every 10s
+String wifiStarted = "false";
 
 void tryWiFiConnect() {
   if (WiFi.status() != WL_CONNECTED) {
@@ -57,15 +58,6 @@ void tryWiFiConnect() {
     Serial.print("Trying to connect to Wi-Fi: ");
     Serial.println(ssid);
     WiFi.begin(ssid, password);
-  }
-  if (WiFi.status() == WL_CONNECTED) {
-  // Print local IP address and start web server
-    ArduinoOTA.begin();
-    server1.begin();
-    Serial.println("");
-    Serial.println("Ready");
-    Serial.print("IP address: ");
-    Serial.println(WiFi.localIP());
   }
 }
 
@@ -285,8 +277,20 @@ void loop(){
     }
   }
 
+  // Run once when Wi-Fi actually connects
+  if (WiFi.status() == WL_CONNECTED && wifiStarted == "false") {
+    ArduinoOTA.begin();
+    server1.begin();
+    Serial.println("");
+    Serial.println("Ready");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    wifiStarted = "true"; // prevent running again
+    delay(500);
+  }
   // ---- handle OTA only if Wi-Fi is connected ----
-  if (wifiEnabled && WiFi.status() == WL_CONNECTED) {
+  // Keep OTA alive
+  if (wifiStarted == "true") {
     ArduinoOTA.handle();
   }
 
@@ -415,7 +419,6 @@ void loop(){
             }
 
 
-
             // Changes blinds #1 ONLY to open or close
             if (header.indexOf("GET /1st/open") >= 0) { //when open pressed, open blinds
               if (Gstate1 == "Closed-OFF") {
@@ -427,6 +430,7 @@ void loop(){
                 Gclose1();
               }
             }
+
 
             // Changes blinds #2 ONLY to open or close
             if (header.indexOf("GET /2nd/open") >= 0) { //when open pressed, open blinds

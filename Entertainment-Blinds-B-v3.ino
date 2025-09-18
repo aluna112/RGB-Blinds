@@ -7,7 +7,7 @@
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
 
-String version = "3.2 (Time Adjustments)";
+String version = "3.3 (Command via Serial)";
 
 //Network credentials
 const char* ssid     = "IoT-CKLA";
@@ -47,6 +47,20 @@ unsigned long previousTime = 0;
 // Define timeout time in milliseconds (example: 2000ms = 2s)
 const long timeoutTime = 2000;
 
+bool wifiEnabled = true;
+unsigned long lastWifiAttempt = 0;
+const unsigned long wifiRetryInterval = 10000; // try every 10s
+String wifiStarted = "false";
+
+void tryWiFiConnect() {
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.softAPdisconnect (true);    //Stop brodcasting access point
+    Serial.print("Trying to connect to Wi-Fi: ");
+    Serial.println(ssid);
+    WiFi.begin(ssid, password);
+  }
+}
+
 void setup() {
   servo1.attach(16); //D0
   servo2.attach(5); //D1
@@ -59,17 +73,9 @@ void setup() {
   servo1.write(hold);
   servo2.write(hold);
   
-  // Connect to Wi-Fi network with SSID and password
-  Serial.print("Connecting to ");
-  WiFi.hostname(newHostname.c_str());
-  Serial.println(ssid);
-  WiFi.begin(ssid, password);
-  //Stop brodcasting access point
-  WiFi.softAPdisconnect (true);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
+  // start Wi-Fi connection attempt
+  tryWiFiConnect();
+  lastWifiAttempt = millis();
   
   //name that appears when connecting
   ArduinoOTA.setHostname("Blue-Blinds");
@@ -107,13 +113,6 @@ void setup() {
         Serial.println("End Failed");
       }
     });
-    // Print local IP address and start web server
-    ArduinoOTA.begin();
-    server1.begin();
-    Serial.println("");
-    Serial.println("Ready");
-    Serial.print("IP address: ");
-    Serial.println(WiFi.localIP());
 }
 
 const int servo1Open = 9000;
@@ -195,8 +194,6 @@ void Bclose1() {
   Bstate1 = "Closed-OFF";
 }
 
-
-
 void Bopen2() {
   Serial.println("2nd blind opening");
   digitalWrite(relay2, HIGH);
@@ -270,9 +267,119 @@ void BNudgeClose2() {
 }
 
 void loop(){
-  //listen to new updates OTA
-  ArduinoOTA.handle();
-  
+  // ---- handle Wi-Fi reconnect ----
+  if (wifiEnabled && WiFi.status() != WL_CONNECTED) {
+    if (millis() - lastWifiAttempt >= wifiRetryInterval) {
+      tryWiFiConnect();
+      lastWifiAttempt = millis();
+    }
+  }
+
+  // Run once when Wi-Fi actually connects
+  if (WiFi.status() == WL_CONNECTED && wifiStarted == "false") {
+    ArduinoOTA.begin();
+    server1.begin();
+    Serial.println("");
+    Serial.println("Ready");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    wifiStarted = "true"; // prevent running again
+    delay(500);
+  }
+  // ---- handle OTA only if Wi-Fi is connected ----
+  // Keep OTA alive
+  if (wifiStarted == "true") {
+    ArduinoOTA.handle();
+  }
+
+    // ---- always check Serial input ----
+  if (Serial.available()) {
+    String command = Serial.readStringUntil('\n');
+    command.trim();
+    if (command == "openAll") {
+      if ((Bstate1 == "Closed-OFF") && (Bstate2 == "Closed-OFF")) {
+        Bopen();
+      }
+      command = "";
+    } 
+    else if (command == "closeAll") {
+      if ((Bstate1 == "Opened-ON") && (Bstate2 == "Opened-ON")){
+        Bclose();
+      }
+      command = "";
+    } 
+
+    // Changes blinds #1 ONLY to open or close
+    else if (command == "open1") {
+      if (Bstate1 == "Closed-OFF") {
+       Bopen1();
+      }
+      command = "";
+    } 
+    else if (command == "close1") {
+      if (Bstate1 == "Opened-ON") {
+        Bclose1();
+      }
+      command = "";
+    }     
+
+    // Changes blinds #1 ONLY to open or close
+    else if (command == "open2") {
+      if (Bstate2 == "Closed-OFF") {
+       Bopen2();
+      }
+      command = "";
+    } 
+    else if (command == "close2") {
+      if (Bstate2 == "Opened-ON") {
+        Bclose2();
+      }
+      command = "";
+    }
+
+    else if (command == "nudge1open") {
+      BNudgeOpen1();
+      command = "";
+    } 
+    else if (command == "nudge1close") {
+      BNudgeClose1();
+      command = "";
+    } 
+
+    else if (command == "nudge2open") {
+      BNudgeOpen2();
+      command = "";
+    } 
+    else if (command == "nudge2close") {
+      BNudgeClose2();
+      command = "";
+    } 
+    else if (command == "sync1") {
+      if (Bstate1 == "Closed-OFF"){
+        Bstate1 = "Opened-ON";
+        command = "";
+        Serial.println(Bstate1);
+      }
+      else if (Bstate1 == "Opened-ON"){
+        Bstate1 = "Closed-OFF";
+        command = "";
+        Serial.println(Bstate1);
+      }
+    }
+    else if (command == "sync2") {
+      if (Bstate2 == "Closed-OFF") {
+        Bstate2 = "Opened-ON";
+        command = "";
+        Serial.println(Bstate2);
+      }
+      else if (Bstate2 == "Opened-ON"){
+        Bstate2 = "Closed-OFF";
+        command = "";
+        Serial.println(Bstate2);
+      }
+    }
+  }
+
   // Listen for incoming clients
   WiFiClient client = server1.available(); 
 
@@ -336,7 +443,6 @@ void loop(){
             }
 
 
-
             // NUDGE blinds #1 ONLY to open or close
             if (header.indexOf("GET /1st/nudge/open") >= 0) { //when open pressed, open blinds nudge
                 BNudgeOpen1();
@@ -354,8 +460,6 @@ void loop(){
             }
 
 
-
-            
             else if (header.indexOf("GET /sync1") >= 0){
               if (Bstate1 == "Closed-OFF"){
                 Bstate1 = "Opened-ON";

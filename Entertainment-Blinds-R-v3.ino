@@ -7,6 +7,8 @@
 #include <ESP8266mDNS.h>
 #include <ArduinoOTA.h>
 
+String version = "3.3 (Command via Serial)";
+
 //Network credentials
 const char* ssid     = "IoT-CKLA";
 const char* password = "9509161406";
@@ -45,6 +47,20 @@ unsigned long previousTime = 0;
 // Define timeout time in milliseconds (example: 2000ms = 2s)
 const long timeoutTime = 2000;
 
+bool wifiEnabled = true;
+unsigned long lastWifiAttempt = 0;
+const unsigned long wifiRetryInterval = 10000; // try every 10s
+String wifiStarted = "false";
+
+void tryWiFiConnect() {
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.softAPdisconnect (true);    //Stop brodcasting access point
+    Serial.print("Trying to connect to Wi-Fi: ");
+    Serial.println(ssid);
+    WiFi.begin(ssid, password);
+  }
+}
+
 void setup() {
   servo1.attach(16); //D0
   servo2.attach(5); //D1
@@ -56,18 +72,10 @@ void setup() {
   digitalWrite(relay2, LOW);
   servo1.write(hold);
   servo2.write(hold);
-  
-  // Connect to Wi-Fi network with SSID and password
-  Serial.print("Connecting to ");
-  WiFi.hostname(newHostname.c_str());
-  Serial.println(ssid);
-  WiFi.begin(ssid, password);
-  //Stop brodcasting access point
-  WiFi.softAPdisconnect (true);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
+
+  // start Wi-Fi connection attempt
+  tryWiFiConnect();
+  lastWifiAttempt = millis();
 
 //name that appears when connecting
   ArduinoOTA.setHostname("Red-Blinds");
@@ -105,13 +113,6 @@ void setup() {
         Serial.println("End Failed");
       }
     });
-    // Print local IP address and start web server
-    ArduinoOTA.begin();
-    server1.begin();
-    Serial.println("");
-    Serial.println("Ready");
-    Serial.print("IP address: ");
-    Serial.println(WiFi.localIP());
 }
 
 const long servo1Open = 13000;
@@ -166,8 +167,6 @@ void Rclose() {
   Rstate2 = "Closed-OFF";
 }
 
-
-
 void Ropen1() {
   Serial.println("1st blind opening");
   delay(300);
@@ -195,8 +194,6 @@ void Rclose1() {
   Rstate1 = "Closed-OFF";
 }
 
-
-
 void Ropen2() {
   Serial.println("2nd blind opening");
   digitalWrite(relay2, HIGH);
@@ -221,7 +218,6 @@ void Rclose2() {
   delay(500);
   Rstate2 = "Closed-OFF";
 }
-
 
 void RNudgeOpen1() {
   Serial.println("1st blind opening NUDGE");
@@ -271,8 +267,118 @@ void RNudgeClose2() {
 }
 
 void loop(){
-  //listen to new updates OTA
-  ArduinoOTA.handle();
+  // ---- handle Wi-Fi reconnect ----
+  if (wifiEnabled && WiFi.status() != WL_CONNECTED) {
+    if (millis() - lastWifiAttempt >= wifiRetryInterval) {
+      tryWiFiConnect();
+      lastWifiAttempt = millis();
+    }
+  }
+  // Run once when Wi-Fi actually connects
+  if (WiFi.status() == WL_CONNECTED && wifiStarted == "false") {
+    ArduinoOTA.begin();
+    server1.begin();
+    Serial.println("");
+    Serial.println("Ready");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    wifiStarted = "true"; // prevent running again
+    delay(500);
+  }
+  // ---- handle OTA only if Wi-Fi is connected ----
+  // Keep OTA alive
+  if (wifiStarted == "true") {
+    ArduinoOTA.handle();
+  }
+
+      // ---- always check Serial input ----
+  if (Serial.available()) {
+    String command = Serial.readStringUntil('\n');
+    command.trim();
+    if (command == "openAll") {
+      if ((Rstate1 == "Closed-OFF") && (Rstate2 == "Closed-OFF")) {
+        Ropen();
+      }
+      command = "";
+    } 
+    else if (command == "closeAll") {
+      if ((Rstate1 == "Opened-ON") && (Rstate2 == "Opened-ON")){
+        Rclose();
+      }
+      command = "";
+    } 
+
+    // Changes blinds #1 ONLY to open or close
+    else if (command == "open1") {
+      if (Rstate1 == "Closed-OFF") {
+       Ropen1();
+      }
+      command = "";
+    } 
+    else if (command == "close1") {
+      if (Rstate1 == "Opened-ON") {
+        Rclose1();
+      }
+      command = "";
+    }     
+
+    // Changes blinds #1 ONLY to open or close
+    else if (command == "open2") {
+      if (Rstate2 == "Closed-OFF") {
+       Ropen2();
+      }
+      command = "";
+    } 
+    else if (command == "close2") {
+      if (Rstate2 == "Opened-ON") {
+        Rclose2();
+      }
+      command = "";
+    }
+
+    else if (command == "nudge1open") {
+      RNudgeOpen1();
+      command = "";
+    } 
+    else if (command == "nudge1close") {
+      RNudgeClose1();
+      command = "";
+    } 
+
+    else if (command == "nudge2open") {
+      RNudgeOpen2();
+      command = "";
+    } 
+    else if (command == "nudge2close") {
+      RNudgeClose2();
+      command = "";
+    } 
+    else if (command == "sync1") {
+      if (Rstate1 == "Closed-OFF"){
+        Rstate1 = "Opened-ON";
+        command = "";
+        Serial.println(Rstate1);
+      }
+      else if (Rstate1 == "Opened-ON"){
+        Rstate1 = "Closed-OFF";
+        command = "";
+        Serial.println(Rstate1);
+      }
+    }
+    else if (command == "sync2") {
+      if (Rstate2 == "Closed-OFF") {
+        Rstate2 = "Opened-ON";
+        command = "";
+        Serial.println(Rstate2);
+      }
+      else if (Rstate2 == "Opened-ON"){
+        Rstate2 = "Closed-OFF";
+        command = "";
+        Serial.println(Rstate2);
+      }
+    }
+  }
+
   
   // Listen for incoming clients
   WiFiClient client = server1.available(); 
@@ -390,7 +496,7 @@ void loop(){
             client.println("<body><h1>Red Blinds</h1>");
 
             // Display current version
-            client.println("<p>Version: 3.2 (Time Adjustments)</p>");    
+            client.println("<p>Version: " + version + "</p>");
                
             // Display current state, and ON/OFF buttons  
             client.println("<p>Red 1st - Currenty " + Rstate1 + "</p>");    
